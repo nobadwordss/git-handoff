@@ -4,7 +4,7 @@
 
 [English](./README.md) | [한국어](./README.ko.md)
 
-When several agents work in parallel worktrees, each new session starts blind. It doesn't know that another worktree picked up uncommitted edits, that a branch moved, or that commits were never pushed. `git handoff` snapshots a repository and all of its worktrees, then reports what changed since the last run.
+When several agents work in parallel worktrees, each new session starts blind. It doesn't know that another worktree picked up uncommitted edits, that a branch moved, or that commits were never pushed. `git handoff` snapshots a repository and all of its worktrees at the start of each agent session, then reports what changed since the previous one.
 
 It also warns when two worktrees change the same file. In the example below, one agent committed a new timeout to `auth.py` on `fix/auth` while another is editing the same file on `feat/session`. That merge conflict shows up now instead of at merge time.
 
@@ -33,17 +33,64 @@ $ git handoff
 ```
 
 - **Overlap warnings.** Files changed in more than one worktree, whether committed on a branch or still uncommitted.
-- **Read-only.** It never modifies your repositories, runs no fixes and never asks for sudo.
+- **Two-command setup.** `pipx install`, then `git handoff setup claude` or `setup codex`.
+- **Read-only.** It never modifies your repositories, runs no fixes and never asks for sudo. Only `setup` writes, and only to the agent settings file it names.
 - **Zero dependencies.** Python 3.10+ standard library and Git.
 - **Text for you, JSON for agents.** `--report-json` gives changes, findings and per-worktree state in one object.
 
-## Install
+## Quick start
 
 ```sh
 pipx install git+https://github.com/nobadwordss/git-handoff
+git handoff setup claude      # or: git handoff setup codex
 ```
 
-Requires Python 3.10 or later and Git with `git worktree list --porcelain -z`.
+That's it. Every new agent session now starts with a report of what changed since the last session, in any repository.
+
+To look yourself, run `git handoff` inside a repository. Like `git status`, it only reads: it never moves the baseline your agents compare against.
+
+## Connect your coding agent
+
+| Command | What it does |
+| --- | --- |
+| `git handoff setup claude` | Adds a `SessionStart` hook to `~/.claude/settings.json`. Claude Code runs `git handoff start` in every new or resumed session and adds the report to the session context. |
+| `git handoff setup codex` | Adds a short section to `~/.codex/AGENTS.md` telling Codex to run `git handoff start` at the start of each session. |
+
+Both commands keep everything else in the file, do nothing if they were already run, and can be undone with `--remove`. Add `--repo` to set up only the current repository instead (it writes `.claude/settings.json` or `AGENTS.md` there; commit it so every worktree gets it).
+
+`git handoff start` is the command agents run. It reports what changed in the current repository and its worktrees since the last session, then saves a new baseline. Outside a Git repository it prints nothing, so the global setup is safe everywhere.
+
+<details>
+<summary>Set it up by hand instead</summary>
+
+Claude Code, in `~/.claude/settings.json` or a project's `.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [{ "type": "command", "command": "git handoff start" }]
+      }
+    ]
+  }
+}
+```
+
+Codex or any agent that reads `AGENTS.md`:
+
+```markdown
+## Session start (git-handoff)
+
+At the start of each session, run `git handoff start` and read its output before making changes.
+```
+
+</details>
+
+## Requirements
+
+Python 3.10 or later and Git with `git worktree list --porcelain -z`.
 
 | | Linux | macOS |
 | --- | --- | --- |
@@ -52,7 +99,7 @@ Requires Python 3.10 or later and Git with `git worktree list --porcelain -z`.
 
 The worktree features are tested on Ubuntu and macOS in CI, and have been checked by hand on an Apple Silicon Mac (macOS 26.5, Git 2.56).
 
-**macOS:** the built-in `python3` can be 3.9, which is too old. Install pipx with Homebrew, which brings a current Python, then run the command above:
+**macOS:** the built-in `python3` can be 3.9, which is too old. Install pipx with Homebrew, which brings a current Python, then run the quick start:
 
 ```sh
 brew install pipx
@@ -68,53 +115,21 @@ git clone https://github.com/nobadwordss/git-handoff.git
 export PATH="$PWD/git-handoff:$PATH"
 ```
 
-## Use it with your coding agent
-
-The idea is simple: run `git handoff` when a session starts. It shows what changed since the previous session started, then saves a new baseline for the next one.
-
-### Claude Code
-
-Add a `SessionStart` hook to `.claude/settings.json` in your project. Claude Code adds the hook's output to the session context.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume",
-        "hooks": [
-          { "type": "command", "command": "git handoff --project \"$CLAUDE_PROJECT_DIR\"" }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### Codex and other agents
-
-Add this to `AGENTS.md` in your repository:
-
-```markdown
-## Session start
-Before making changes, run `git handoff --report-json` from the repository root and read the result.
-It lists what changed in every worktree since the last session and what needs attention.
-```
-
 ## Usage
 
 ```sh
-git handoff                          # In a checkout: compare with the last snapshot, then save a new one
-git handoff --no-save                # Compare without moving the baseline
+git handoff                          # Compare with the saved baseline. Changes nothing.
+git handoff --save                   # Compare, then save this as the new baseline
+git handoff start                    # What agents run: compare, then save (current repository only)
 git handoff --report-json            # Changes, findings and worktree state as JSON
-git handoff --json                   # Full snapshot as JSON (saves by default)
+git handoff --json                   # Full snapshot as JSON
 git handoff --project ~/src/api      # A specific checkout and its linked worktrees
 git handoff projects --root ~/Projects --root ~/src   # Every project under these directories
 ```
 
 Inside a Git checkout, `git handoff` inspects that checkout and its linked worktrees. Outside one, it inspects all projects under your project roots, plus the [machine layer](#extra-machine-layer-fedora--gnome) on Linux.
 
-Text reports have three sections. **Changes** lists differences from the previous snapshot. **Needs attention** lists current findings, including ones that persist across runs. **Summary** gives one line per item. Both JSON modes save a snapshot by default. Add `--no-save` to keep the current baseline.
+Text reports have three sections. **Changes** lists differences from the saved baseline. **Needs attention** lists current findings, including ones that persist across runs. **Summary** gives one line per item. Nothing is saved unless you pass `--save` or run `git handoff start`.
 
 ### Try it on a throwaway repository
 
@@ -129,13 +144,13 @@ git -C "$demo/api" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qm "Set the session timeout"
 git -C "$demo/api" worktree add -qb fix/auth "$demo/api-auth"
 git -C "$demo/api" worktree add -qb feat/session "$demo/api-session"
-git handoff --project "$demo/api" --store "$demo/snapshots" > /dev/null
+git handoff --project "$demo/api" --store "$demo/snapshots" --save > /dev/null
 
 printf 'SESSION_TIMEOUT = 600\n' > "$demo/api-auth/auth.py"
 git -C "$demo/api-auth" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qam "Shorten the session timeout"
 printf 'SESSION_TIMEOUT = 1800\n' > "$demo/api-session/auth.py"
-git handoff --project "$demo/api" --store "$demo/snapshots" --no-save
+git handoff --project "$demo/api" --store "$demo/snapshots"
 ```
 
 Both worktrees should report an overlap on `auth.py`.

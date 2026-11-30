@@ -4,7 +4,7 @@
 
 [English](./README.md) | [한국어](./README.ko.md)
 
-여러 에이전트를 워크트리에 나눠 동시에 돌리면, 새 세션은 아무것도 모른 채 시작합니다. 다른 워크트리에 커밋 안 된 수정이 생겼는지, 브랜치가 움직였는지, 푸시 안 한 커밋이 있는지 알 수 없죠. `git handoff`는 레포와 모든 워크트리의 상태를 스냅샷으로 남기고, 지난번 실행 이후 무엇이 바뀌었는지 알려줍니다.
+여러 에이전트를 워크트리에 나눠 동시에 돌리면, 새 세션은 아무것도 모른 채 시작합니다. 다른 워크트리에 커밋 안 된 수정이 생겼는지, 브랜치가 움직였는지, 푸시 안 한 커밋이 있는지 알 수 없죠. `git handoff`는 에이전트 세션이 시작될 때마다 레포와 모든 워크트리의 상태를 스냅샷으로 남기고, 지난 세션 이후 무엇이 바뀌었는지 알려줍니다.
 
 두 워크트리가 같은 파일을 고치고 있으면 경고도 해줍니다. 아래 예시에서는 한 에이전트가 `fix/auth`에서 `auth.py`의 타임아웃을 바꿔 커밋했고, 다른 에이전트는 `feat/session`에서 같은 파일을 고치는 중입니다. 머지할 때 터질 충돌을 지금 미리 알 수 있습니다.
 
@@ -33,15 +33,62 @@ $ git handoff
 ```
 
 - **겹침 경고.** 여러 워크트리에서 함께 바뀐 파일을 알려줍니다. 브랜치에 커밋된 변경이든, 아직 커밋 안 된 수정이든 모두 봅니다.
-- **읽기 전용.** 레포를 절대 수정하지 않고, 아무것도 고치지 않으며, sudo도 요구하지 않습니다.
+- **명령 두 줄로 설정.** `pipx install` 한 다음 `git handoff setup claude` 또는 `setup codex`.
+- **읽기 전용.** 레포를 절대 수정하지 않고, 아무것도 고치지 않으며, sudo도 요구하지 않습니다. `setup`만 파일을 쓰며, 그것도 지정한 에이전트 설정 파일 하나뿐입니다.
 - **의존성 없음.** Python 3.10 이상 표준 라이브러리와 Git만 있으면 됩니다.
 - **사람에겐 텍스트, 에이전트에겐 JSON.** `--report-json`은 변경 사항, 주의할 점, 워크트리별 상태를 객체 하나로 줍니다.
 
-## 설치
+## 빠른 시작
 
 ```sh
 pipx install git+https://github.com/nobadwordss/git-handoff
+git handoff setup claude      # 또는: git handoff setup codex
 ```
+
+이게 전부입니다. 이제 어느 레포에서든 에이전트 세션이 시작될 때마다 지난 세션 이후 바뀐 내용을 보고받습니다.
+
+직접 확인하고 싶으면 레포 안에서 `git handoff`를 실행하세요. `git status`처럼 보기만 하고, 에이전트가 비교하는 기준점은 건드리지 않습니다.
+
+## 코딩 에이전트 연결
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `git handoff setup claude` | `~/.claude/settings.json`에 `SessionStart` 훅을 추가합니다. Claude Code는 새 세션이나 이어서 하는 세션마다 `git handoff start`를 실행하고, 그 보고서를 세션 컨텍스트에 넣습니다. |
+| `git handoff setup codex` | `~/.codex/AGENTS.md`에 짧은 섹션을 추가해서, Codex가 세션 시작 때 `git handoff start`를 실행하게 합니다. |
+
+두 명령 모두 파일의 다른 내용은 그대로 두고, 이미 설정돼 있으면 아무것도 하지 않으며, `--remove`로 되돌릴 수 있습니다. 현재 레포에만 설정하려면 `--repo`를 붙이세요. 레포 안에 `.claude/settings.json`이나 `AGENTS.md`를 만들어 주니, 커밋하면 모든 워크트리에 적용됩니다.
+
+`git handoff start`는 에이전트가 실행하는 명령입니다. 현재 레포와 워크트리에서 지난 세션 이후 바뀐 내용을 보고한 뒤 새 기준점을 저장합니다. Git 레포 밖에서는 아무것도 출력하지 않으니 전역 설정이어도 안전합니다.
+
+<details>
+<summary>직접 설정하기</summary>
+
+Claude Code는 `~/.claude/settings.json`이나 프로젝트의 `.claude/settings.json`에:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [{ "type": "command", "command": "git handoff start" }]
+      }
+    ]
+  }
+}
+```
+
+Codex처럼 `AGENTS.md`를 읽는 에이전트에는:
+
+```markdown
+## Session start (git-handoff)
+
+At the start of each session, run `git handoff start` and read its output before making changes.
+```
+
+</details>
+
+## 요구 사항
 
 Python 3.10 이상과 `git worktree list --porcelain -z`를 지원하는 Git이 필요합니다.
 
@@ -52,7 +99,7 @@ Python 3.10 이상과 `git worktree list --porcelain -z`를 지원하는 Git이 
 
 워크트리 기능은 CI에서 Ubuntu와 macOS로 테스트하며, Apple Silicon Mac(macOS 26.5, Git 2.56)에서도 직접 확인했습니다.
 
-**macOS:** 기본으로 깔린 `python3`가 3.9일 수 있는데, 이 버전은 너무 오래돼서 쓸 수 없습니다. Homebrew로 pipx를 설치하면 최신 Python이 함께 깔리니, 그다음 위 명령을 실행하세요.
+**macOS:** 기본으로 깔린 `python3`가 3.9일 수 있는데, 이 버전은 너무 오래돼서 쓸 수 없습니다. Homebrew로 pipx를 설치하면 최신 Python이 함께 깔리니, 그다음 빠른 시작을 따라 하세요.
 
 ```sh
 brew install pipx
@@ -68,53 +115,21 @@ git clone https://github.com/nobadwordss/git-handoff.git
 export PATH="$PWD/git-handoff:$PATH"
 ```
 
-## 코딩 에이전트와 함께 쓰기
-
-방법은 간단합니다. 세션이 시작될 때 `git handoff`를 실행하면, 지난 세션 시작 이후 바뀐 것을 보여주고 다음 세션을 위한 새 기준점을 저장합니다.
-
-### Claude Code
-
-프로젝트의 `.claude/settings.json`에 `SessionStart` 훅을 추가하세요. Claude Code는 훅의 출력을 세션 컨텍스트에 넣어줍니다.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume",
-        "hooks": [
-          { "type": "command", "command": "git handoff --project \"$CLAUDE_PROJECT_DIR\"" }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### Codex와 다른 에이전트
-
-레포의 `AGENTS.md`에 다음을 추가하세요.
-
-```markdown
-## Session start
-Before making changes, run `git handoff --report-json` from the repository root and read the result.
-It lists what changed in every worktree since the last session and what needs attention.
-```
-
 ## 사용법
 
 ```sh
-git handoff                          # 레포 안에서: 지난 스냅샷과 비교한 뒤 새로 저장
-git handoff --no-save                # 기준점은 그대로 두고 비교만
+git handoff                          # 저장된 기준점과 비교만 함. 아무것도 바꾸지 않음
+git handoff --save                   # 비교한 뒤 지금 상태를 새 기준점으로 저장
+git handoff start                    # 에이전트용: 비교한 뒤 저장 (현재 레포만)
 git handoff --report-json            # 변경 사항, 주의할 점, 워크트리 상태를 JSON으로
-git handoff --json                   # 전체 스냅샷을 JSON으로 (기본적으로 저장함)
+git handoff --json                   # 전체 스냅샷을 JSON으로
 git handoff --project ~/src/api      # 특정 레포와 그 워크트리들
 git handoff projects --root ~/Projects --root ~/src   # 이 폴더들 아래의 모든 프로젝트
 ```
 
 Git 레포 안에서 `git handoff`를 실행하면 그 레포와 연결된 워크트리를 검사합니다. 레포 밖에서 실행하면 프로젝트 폴더 아래의 모든 프로젝트를 검사하고, Linux에서는 [머신 레이어](#부가-기능-머신-레이어-fedora--gnome)도 검사합니다.
 
-텍스트 보고서는 세 부분으로 나뉩니다. **Changes**는 지난 스냅샷과 달라진 점, **Needs attention**은 지금 주의할 점(이전부터 계속된 것 포함), **Summary**는 항목별 한 줄 요약입니다. JSON 모드는 둘 다 기본적으로 스냅샷을 저장합니다. 기준점을 유지하려면 `--no-save`를 붙이세요.
+텍스트 보고서는 세 부분으로 나뉩니다. **Changes**는 저장된 기준점과 달라진 점, **Needs attention**은 지금 주의할 점(이전부터 계속된 것 포함), **Summary**는 항목별 한 줄 요약입니다. `--save`를 붙이거나 `git handoff start`를 실행할 때만 저장됩니다.
 
 ### 임시 레포로 체험해 보기
 
@@ -129,13 +144,13 @@ git -C "$demo/api" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qm "Set the session timeout"
 git -C "$demo/api" worktree add -qb fix/auth "$demo/api-auth"
 git -C "$demo/api" worktree add -qb feat/session "$demo/api-session"
-git handoff --project "$demo/api" --store "$demo/snapshots" > /dev/null
+git handoff --project "$demo/api" --store "$demo/snapshots" --save > /dev/null
 
 printf 'SESSION_TIMEOUT = 600\n' > "$demo/api-auth/auth.py"
 git -C "$demo/api-auth" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qam "Shorten the session timeout"
 printf 'SESSION_TIMEOUT = 1800\n' > "$demo/api-session/auth.py"
-git handoff --project "$demo/api" --store "$demo/snapshots" --no-save
+git handoff --project "$demo/api" --store "$demo/snapshots"
 ```
 
 두 워크트리 모두 `auth.py`가 겹친다고 나오면 됩니다.
