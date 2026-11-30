@@ -4,6 +4,8 @@
 
 [English](./README.md) | [한국어](./README.ko.md)
 
+![Two worktrees edit auth.py: fix/auth commits a change while feat/session edits the same file, and git handoff reports the overlap on both.](docs/demo.gif)
+
 When several agents work in parallel worktrees, each new session starts blind. It doesn't know that another worktree picked up uncommitted edits, that a branch moved, or that commits were never pushed. `git handoff` snapshots a repository and all of its worktrees at the start of each agent session, then reports what changed since the previous one.
 
 It also warns when two worktrees change the same file. In the example below, one agent committed a new timeout to `auth.py` on `fix/auth` while another is editing the same file on `feat/session`. That merge conflict shows up now instead of at merge time.
