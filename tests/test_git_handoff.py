@@ -11,6 +11,10 @@ from unittest import mock
 from git_handoff import core, projects
 from git_handoff.__main__ import main
 
+# git-handoff reports resolved paths. On macOS the temp directory (/var/folders/...) is a symlink
+# into /private, so create every temporary directory under the resolved path.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+
 
 def git(repo, *args):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
