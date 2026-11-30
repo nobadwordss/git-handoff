@@ -243,7 +243,7 @@ class CliTests(unittest.TestCase):
             make_repo(root / "one")
             args = ["projects", "--root", str(root), "--store", str(store), "--config", str(Path(tmp) / "none.json")]
             with contextlib.redirect_stdout(io.StringIO()) as out:
-                main(args)
+                main(args + ["--save"])
             self.assertIn("First snapshot", out.getvalue())
             (root / "one" / "new.txt").write_text("x")
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -259,10 +259,10 @@ class CliTests(unittest.TestCase):
             make_repo(root / "one")
             base = ["projects", "--store", str(store), "--config", str(Path(tmp) / "none.json")]
             with contextlib.redirect_stdout(io.StringIO()):
-                main(base + ["--root", str(root)])
+                main(base + ["--save", "--root", str(root)])
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                rc = main(base + ["--root", str(Path(tmp) / "unplugged")])
+                rc = main(base + ["--save", "--root", str(Path(tmp) / "unplugged")])
             self.assertEqual(rc, 1)
             self.assertIn("collection failed", err.getvalue())
             self.assertIn(str(root / "one"), core.load_latest(store, "projects")["items"])  # baseline kept
@@ -300,8 +300,10 @@ class ProjectReportTests(unittest.TestCase):
         make_repo(self.repo, ("a.txt", "b.txt"))
 
     def cli(self, *args, code=0):
+        # These tests describe consecutive runs, so save unless a call says --no-save.
+        save = [] if "--no-save" in args else ["--save"]
         script = Path(__file__).resolve().parents[1] / "git-handoff"
-        result = subprocess.run([script, "--config", self.base / "no-config", "--store", self.store, *args],
+        result = subprocess.run([script, "--config", self.base / "no-config", "--store", self.store, *save, *args],
                                 cwd=self.repo, text=True, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stdout
@@ -541,10 +543,140 @@ class OverlapTests(unittest.TestCase):
         auth = self.worktree("api-auth", "fix/auth")
         store = ["--store", str(self.base / "store"), "--config", str(self.base / "none.json")]
         with contextlib.redirect_stdout(io.StringIO()):
-            main(["projects", "--project", str(self.main), *store])
+            main(["projects", "--project", str(self.main), "--save", *store])
         (auth / "auth.py").write_text("committed\n")
         git(auth, "commit", "-qam", "edit auth")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["projects", "--project", str(self.main), "--no-save", *store])
         self.assertIn("'auth.py' is now changed in commits on this branch", out.getvalue())
+
+
+def run_main(*args, cwd=None, env=None):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(contextlib.redirect_stdout(out))
+        stack.enter_context(contextlib.redirect_stderr(err))
+        if cwd is not None:  # contextlib.chdir needs Python 3.11
+            stack.callback(os.chdir, os.getcwd())
+            os.chdir(cwd)
+        stack.enter_context(mock.patch.dict(os.environ, env or {}))
+        code = main([str(a) for a in args])
+    return code, out.getvalue(), err.getvalue()
+
+
+class SaveAndStartTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.repo = self.base / "api"
+        make_repo(self.repo)
+        self.store = self.base / "store"
+        self.opts = ["--store", self.store, "--config", self.base / "none.json"]
+
+    def test_plain_run_is_read_only_and_save_is_explicit(self):
+        code, out, _ = run_main(*self.opts, cwd=self.repo)
+        self.assertEqual(code, 0)
+        self.assertIn("Run with --save to record this as the baseline", out)
+        self.assertFalse(self.store.exists())
+        code, out, _ = run_main("--save", *self.opts, cwd=self.repo)
+        self.assertIn("Saved snapshot to", out)
+        (self.repo / "new.txt").write_text("x")
+        run_main(*self.opts, cwd=self.repo)
+        code, out, _ = run_main(*self.opts, cwd=self.repo)
+        self.assertIn("changes.untracked: 0 → 1", out)  # the plain run in between did not move the baseline
+
+    def test_start_reports_then_saves_for_the_checkout_only(self):
+        (self.repo / "sub").mkdir()
+        code, out, _ = run_main("start", *self.opts, cwd=self.repo / "sub", env={"CLAUDE_PROJECT_DIR": ""})
+        self.assertEqual(code, 0)
+        self.assertIn("First snapshot for this scope", out)
+        self.assertNotIn("Saved snapshot", out)
+        (self.repo / "new.txt").write_text("x")
+        code, out, _ = run_main("start", *self.opts, cwd=self.base, env={"CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertIn("changes.untracked: 0 → 1", out)
+        code, out, _ = run_main("start", *self.opts, cwd=self.repo)
+        self.assertIn("No changes.", out)
+
+    def test_start_outside_a_checkout_prints_nothing(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        code, out, err = run_main("start", *self.opts, cwd=outside, env={"CLAUDE_PROJECT_DIR": ""})
+        self.assertEqual((code, out, err), (0, "", ""))
+        self.assertFalse(self.store.exists())
+
+    def test_start_report_json(self):
+        code, out, _ = run_main("start", "--report-json", *self.opts, cwd=self.repo, env={"CLAUDE_PROJECT_DIR": ""})
+        self.assertEqual(json.loads(out)["projects"]["baseline"], "first")
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.env = {"HOME": str(self.base / "home"), "CLAUDE_CONFIG_DIR": "", "CODEX_HOME": ""}
+        self.claude = self.base / "home" / ".claude" / "settings.json"
+        self.codex = self.base / "home" / ".codex" / "AGENTS.md"
+
+    def setup(self, *args, cwd=None):
+        return run_main("setup", *args, cwd=cwd or self.base, env=self.env)
+
+    def test_claude_hook_is_added_once_and_keeps_other_settings(self):
+        self.claude.parent.mkdir(parents=True)
+        self.claude.write_text(json.dumps({"model": "opus", "hooks": {"SessionStart": [
+            {"hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+        self.assertEqual(self.setup("claude")[0], 0)
+        self.assertIn("Nothing changed", self.setup("claude")[1])
+        settings = json.loads(self.claude.read_text())
+        self.assertEqual(settings["model"], "opus")
+        self.assertEqual(settings["hooks"]["SessionStart"], [
+            {"hooks": [{"type": "command", "command": "echo hi"}]},
+            {"matcher": "startup|resume", "hooks": [{"type": "command", "command": "git handoff start"}]},
+        ])
+        self.assertEqual(self.setup("claude", "--remove")[0], 0)
+        self.assertEqual(json.loads(self.claude.read_text()),
+                         {"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}})
+
+    def test_claude_creates_settings_and_remove_leaves_an_empty_object(self):
+        self.setup("claude")
+        self.assertEqual(json.loads(self.claude.read_text())["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+                         "git handoff start")
+        self.setup("claude", "--remove")
+        self.assertEqual(json.loads(self.claude.read_text()), {})
+
+    def test_claude_invalid_settings_are_left_untouched(self):
+        self.claude.parent.mkdir(parents=True)
+        self.claude.write_text("{not json")
+        code, _, err = self.setup("claude")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was changed", err)
+        self.assertEqual(self.claude.read_text(), "{not json")
+
+    def test_codex_section_is_added_once_and_removed_cleanly(self):
+        self.codex.parent.mkdir(parents=True)
+        self.codex.write_text("# My rules\n\nBe brief.\n")
+        self.setup("codex")
+        self.setup("codex")
+        text = self.codex.read_text()
+        self.assertEqual(text.count("git-handoff:start"), 1)
+        self.assertTrue(text.startswith("# My rules\n\nBe brief.\n\n<!-- git-handoff:start -->"))
+        self.setup("codex", "--remove")
+        self.assertEqual(self.codex.read_text(), "# My rules\n\nBe brief.\n")
+
+    def test_repo_setup_writes_into_the_checkout(self):
+        repo = self.base / "api"
+        make_repo(repo)
+        (repo / "sub").mkdir()
+        code, out, _ = self.setup("claude", "--repo", cwd=repo / "sub")
+        self.assertEqual(code, 0)
+        self.assertTrue((repo / ".claude" / "settings.json").exists())
+        self.assertIn("Commit .claude/settings.json", out)
+        self.assertFalse(self.claude.exists())
+        self.setup("codex", "--repo", cwd=repo)
+        self.assertIn("git handoff start", (repo / "AGENTS.md").read_text())
+
+    def test_repo_setup_outside_a_checkout_fails(self):
+        with self.assertRaises(SystemExit):
+            self.setup("codex", "--repo")
