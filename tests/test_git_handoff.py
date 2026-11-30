@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from checkup import core, projects
-from checkup.__main__ import main
+from git_handoff import core, projects
+from git_handoff.__main__ import main
 
 
 def git(repo, *args):
@@ -29,6 +29,17 @@ def make_repo(path: Path, files=("a.txt",)):
 
 
 class CoreTests(unittest.TestCase):
+    def test_app_dir_prefers_new_name_and_keeps_legacy_data(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+            base = Path(tmp)
+            self.assertEqual(core.default_store(), base / "git-handoff")
+            (base / "checkup").mkdir()
+            self.assertEqual(core.default_store(), base / "git-handoff")  # unrelated "checkup" dir is ignored
+            (base / "checkup" / "history").mkdir()
+            self.assertEqual(core.default_store(), base / "checkup")
+            (base / "git-handoff").mkdir()
+            self.assertEqual(core.default_store(), base / "git-handoff")
+
     def test_diff_reports_added_removed_and_nested_changes(self):
         old = {"a": {"x": 1, "n": {"k": 1}}, "gone": {"x": 1}}
         new = {"a": {"x": 1, "n": {"k": 2}}, "fresh": {"x": 1}}
@@ -272,7 +283,7 @@ class ProjectReportTests(unittest.TestCase):
         make_repo(self.repo, ("a.txt", "b.txt"))
 
     def cli(self, *args, code=0):
-        script = Path(__file__).resolve().parents[1] / "checkup.sh"
+        script = Path(__file__).resolve().parents[1] / "git-handoff"
         result = subprocess.run([script, "--config", self.base / "no-config", "--store", self.store, *args],
                                 cwd=self.repo, text=True, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -280,6 +291,16 @@ class ProjectReportTests(unittest.TestCase):
 
     def report(self, *args, code=0):
         return json.loads(self.cli("projects", "--report-json", *args, code=code))["projects"]
+
+    def test_no_selection_inside_checkout_inspects_that_checkout(self):
+        (self.repo / "sub").mkdir()
+        result = subprocess.run([Path(__file__).resolve().parents[1] / "git-handoff", "--config", self.base / "no-config",
+                                 "--store", self.store, "--report-json", "--no-save"],
+                                cwd=self.repo / "sub", text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(list(report), ["projects"])
+        self.assertEqual(report["projects"]["scope"], {"project": str(self.repo.resolve())})
 
     def test_tracked_file_swap_is_visible_in_both_reports(self):
         (self.repo / "a.txt").write_text("first edit")

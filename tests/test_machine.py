@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from checkup import machine
+from git_handoff import machine
 
 # Synthetic command output. The public listener uses a public DNS address solely
 # to exercise ipaddress.is_private; these parser tests never open a socket.

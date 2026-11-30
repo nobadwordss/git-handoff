@@ -1,11 +1,10 @@
-"""checkup: read-only state snapshots with diffs against the previous run."""
+"""git-handoff: read-only state snapshots with diffs against the previous run."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -21,22 +20,34 @@ def load_config(path: Path) -> dict:
         return json.load(f)
 
 
+def enclosing_checkout(start: Path) -> Path | None:
+    """The nearest directory at or above start that is a Git checkout, like `git status` uses."""
+    for directory in (start, *start.parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
-    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    p = argparse.ArgumentParser(prog="checkup", description="Inspect local projects and system state. Report changes since the last snapshot.")
+    p = argparse.ArgumentParser(prog="git handoff", description="Show what changed across Git worktrees and the local system since the last snapshot.")
     p.add_argument("layers", nargs="*", metavar="LAYER",
-                   help=f"layers to inspect: {', '.join(LAYERS)} (default: all)")
+                   help=f"layers to inspect: {', '.join(LAYERS)} (default: the current checkout inside a Git repository, otherwise all)")
     p.add_argument("--no-save", action="store_true", help="compare with the last snapshot without saving a new one")
     output = p.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="print the full snapshot for each layer as JSON")
     output.add_argument("--report-json", action="store_true", help="print changes, items that need attention, and errors as JSON")
     p.add_argument("--store", metavar="DIR", type=Path, default=core.default_store(), help="directory for snapshots and history")
-    p.add_argument("--config", metavar="FILE", type=Path, default=Path(config_home) / "checkup" / "config.json",
+    p.add_argument("--config", metavar="FILE", type=Path, default=core.default_config(),
                    help="read settings from this JSON file")
     selection = p.add_mutually_exclusive_group()
     selection.add_argument("--root", metavar="DIR", action="append", dest="roots", help="inspect projects under DIR (repeat for multiple roots)")
     selection.add_argument("--project", metavar="PATH", help="inspect the Git checkout at PATH and its linked worktrees")
     args = p.parse_args(argv)
+    if not args.layers and not args.roots and args.project is None:
+        # With no selection, behave like other git subcommands: inspect the checkout we are in.
+        checkout = enclosing_checkout(Path.cwd())
+        if checkout is not None:
+            args.project = str(checkout)
     unknown = [n for n in args.layers if n not in LAYERS]
     if unknown:
         p.error(f"unrecognized layer: {', '.join(unknown)} (choose from {', '.join(LAYERS)})")

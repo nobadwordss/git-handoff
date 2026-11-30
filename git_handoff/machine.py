@@ -234,7 +234,7 @@ def parse_check_upgrade(text: str) -> int:
 def packages() -> dict:
     # dnf5 writes a user log to $XDG_STATE_HOME/dnf5.log even for queries; give it
     # a throwaway state dir. -C keeps every call on the existing cache (no network).
-    with tempfile.TemporaryDirectory(prefix="checkup-dnf5-") as state:
+    with tempfile.TemporaryDirectory(prefix="git-handoff-dnf5-") as state:
         def dnf(*args, ok_codes=(0,)):
             return _run("dnf5", *args, "-q", "-C", ok_codes=ok_codes, env_extra={"XDG_STATE_HOME": state})
         repos = [l.split()[0] for l in dnf("repolist", "--enabled").splitlines()[1:] if l.strip()]
