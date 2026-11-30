@@ -160,3 +160,7 @@ Codex, Claude Code, Paseo 버전과 등록된 MCP 서버, 사용량을 보여주
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## 라이선스
+
+[MIT](./LICENSE)

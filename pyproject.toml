@@ -12,6 +12,7 @@ dependencies = []
 keywords = ["git", "worktree", "ai-agents", "claude-code", "codex", "cli"]
 classifiers = [
     "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Topic :: Software Development :: Version Control :: Git",
