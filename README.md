@@ -193,3 +193,7 @@ python3 -m unittest discover -s tests
 ```
 
 The project tests use temporary Git repositories to exercise file status, linked worktrees, scoped baselines and read-only collection. The machine tests use sample command output and simulated failures to check parsing, policy rules and error handling.
+
+## License
+
+[MIT](./LICENSE)
