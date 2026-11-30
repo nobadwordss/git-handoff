@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run git-handoff from this checkout without installing it.
+# Put this directory on PATH to use it as `git handoff`.
+here=$(dirname "$(readlink -f "$0")")
+exec /usr/bin/python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from git_handoff.__main__ import main; sys.exit(main())' "$here" "$@"

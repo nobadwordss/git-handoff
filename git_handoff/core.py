@@ -54,9 +54,25 @@ def mib(n: int) -> int:
     return int(round(mib, -digits))
 
 
+APP_DIR = "git-handoff"
+LEGACY_APP_DIR = "checkup"  # name before the rename; existing data there keeps working
+
+
+def app_dir(env_var: str, fallback: str, marker: str) -> Path:
+    """Use the legacy directory only when it holds our data and the new one does not exist yet."""
+    base = Path(os.environ.get(env_var) or os.path.expanduser(fallback))
+    current, legacy = base / APP_DIR, base / LEGACY_APP_DIR
+    if not current.exists() and (legacy / marker).exists():
+        return legacy
+    return current
+
+
 def default_store() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return Path(base) / "checkup"
+    return app_dir("XDG_STATE_HOME", "~/.local/state", "history")
+
+
+def default_config() -> Path:
+    return app_dir("XDG_CONFIG_HOME", "~/.config", "config.json") / "config.json"
 
 
 def make_snapshot(layer: str, items: dict, now: _dt.datetime | None = None, *,

@@ -1,49 +1,101 @@
-# Checkup
+# git-handoff
 
-Show your coding agent what changed across Git worktrees since its last session.
+**Show your coding agent what changed across Git worktrees since its last session.**
 
-Both worktrees were clean at the last snapshot. After an edit in the linked `fix/auth` worktree, checking the main checkout shows where to pick up. This excerpt uses `/tmp/checkup-demo` for the temporary directory in the [worktree example](#try-the-worktree-example).
+[English](./README.md) | [한국어](./README.ko.md)
+
+When several agents work in parallel worktrees, each new session starts blind. It doesn't know that another worktree picked up uncommitted edits, that a branch moved, or that commits were never pushed. `git handoff` snapshots a repository and all of its worktrees, then reports what changed since the last run.
 
 ```console
-$ ./checkup.sh --project "$demo/api" --store "$demo/snapshots" --no-save
-## Changes since 2026-11-30T09:00:00+00:00
-- /tmp/checkup-demo/api-auth
+$ git handoff
+# projects — 2026-11-30T13:25:28+09:00 (2 items)
+
+## Changes since 2026-11-30T09:00:00+09:00
+- /tmp/demo/api-auth
   - changes.modified: 0 → 1
   - 'auth.py' now has uncommitted changes (.M)
-...
+
+## Needs attention
+- /tmp/demo/api: No Git remotes configured
+- /tmp/demo/api-auth: 1 tracked file with uncommitted changes · No Git remotes configured
+
 ## Summary
-- /tmp/checkup-demo/api: main @ 47598c6 · last commit 2026-11-30 · clean
-- /tmp/checkup-demo/api-auth: fix/auth @ 47598c6 · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
+- /tmp/demo/api: main @ ea3aa2c · last commit 2026-11-30 · clean
+- /tmp/demo/api-auth: fix/auth @ ea3aa2c · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
 ```
 
-## Quick start
+- **Read-only.** It never modifies your repositories, runs no fixes and never asks for sudo.
+- **Zero dependencies.** Python 3.10+ standard library and Git.
+- **Text for you, JSON for agents.** `--report-json` gives changes, findings and per-worktree state in one object.
 
-On Linux, the projects layer uses Git with support for `git worktree list --porcelain -z` and Python 3.10 or later at `/usr/bin/python3`. Run these commands in a terminal. They check the clone itself, so you can try Checkup before pointing it at your own work.
+## Install
 
 ```sh
-git clone https://github.com/nobadwordss/checkup.git
-cd checkup
-./checkup.sh --project . --report-json            # Save a baseline at the start of a session
-./checkup.sh --project . --report-json --no-save  # Compare current state with that baseline
+pipx install git+https://github.com/nobadwordss/git-handoff
 ```
 
-The first report has `"baseline": "first"` and `"changes": null`. On a second run, the same two modified files still warrant attention even when every field in `changes` is empty.
+Requires Linux, Python 3.10 or later, and Git with `git worktree list --porcelain -z`.
+
+Because the command is named `git-handoff`, Git picks it up as a subcommand. Run it as `git handoff`. Use `git handoff -h` for help; `git handoff --help` asks Git for a man page instead.
+
+To run from a clone without installing, put the clone on your `PATH`:
+
+```sh
+git clone https://github.com/nobadwordss/git-handoff.git
+export PATH="$PWD/git-handoff:$PATH"
+```
+
+## Use it with your coding agent
+
+The idea is simple: run `git handoff` when a session starts. It shows what changed since the previous session started, then saves a new baseline for the next one.
+
+### Claude Code
+
+Add a `SessionStart` hook to `.claude/settings.json` in your project. Claude Code adds the hook's output to the session context.
 
 ```json
 {
-  "baseline": "compared",
-  "changes": {"added": [], "removed": [], "changed": {}, "status": {}},
-  "attention": {
-    "/tmp/checkup-demo/api": ["2 tracked files with uncommitted changes"]
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          { "type": "command", "command": "git handoff --project \"$CLAUDE_PROJECT_DIR\"" }
+        ]
+      }
+    ]
   }
 }
 ```
 
-If you revert the edit to `a.py` and edit `b.py`, Checkup reports both paths even though the file count stays the same. It records Git status. Further edits to a file that still has the same status produce no new entry in the comparison.
+### Codex and other agents
 
-### Try the worktree example
+Add this to `AGENTS.md` in your repository:
 
-From the Checkup clone, run this block in the same shell. It creates a temporary repository, two worktrees, and a separate snapshot store.
+```markdown
+## Session start
+Before making changes, run `git handoff --report-json` from the repository root and read the result.
+It lists what changed in every worktree since the last session and what needs attention.
+```
+
+## Usage
+
+```sh
+git handoff                          # In a checkout: compare with the last snapshot, then save a new one
+git handoff --no-save                # Compare without moving the baseline
+git handoff --report-json            # Changes, findings and worktree state as JSON
+git handoff --json                   # Full snapshot as JSON (saves by default)
+git handoff --project ~/src/api      # A specific checkout and its linked worktrees
+git handoff projects --root ~/Projects --root ~/src   # Every project under these directories
+```
+
+Inside a Git checkout, `git handoff` inspects that checkout and its linked worktrees. Outside one, it inspects every layer: all projects under your project roots, plus the [machine layer](#extra-machine-layer-fedora--gnome).
+
+Text reports have three sections. **Changes** lists differences from the previous snapshot. **Needs attention** lists current findings, including ones that persist across runs. **Summary** gives one line per item. Both JSON modes save a snapshot by default. Add `--no-save` to keep the current baseline.
+
+### Try it on a throwaway repository
+
+This creates a temporary repository with two worktrees and a separate snapshot store.
 
 ```sh
 demo=$(mktemp -d)
@@ -53,55 +105,55 @@ git -C "$demo/api" add auth.py
 git -C "$demo/api" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qm "Set the session timeout"
 git -C "$demo/api" worktree add -qb fix/auth "$demo/api-auth"
-./checkup.sh --project "$demo/api" --store "$demo/snapshots" > /dev/null
+git handoff --project "$demo/api" --store "$demo/snapshots" > /dev/null
 
 printf 'SESSION_TIMEOUT = 600\n' > "$demo/api-auth/auth.py"
-./checkup.sh --project "$demo/api" --store "$demo/snapshots" --no-save
+git handoff --project "$demo/api" --store "$demo/snapshots" --no-save
 ```
 
-The summary should show `clean` on `main` and `.M 'auth.py'` on `fix/auth`. The directory name, commit ID, and times will vary. Use `--project /path/to/checkout` to check one of your own repositories.
+The summary should show `clean` on `main` and `.M 'auth.py'` on `fix/auth`.
 
-### Other commands
+## What it inspects
 
-```sh
-./checkup.sh                                      # Check all layers and save their snapshots
-./checkup.sh machine --no-save                    # Show system changes since the last snapshot
-./checkup.sh projects --root ~/Projects --root ~/src
-./checkup.sh --project ~/src/api --json           # Print and save the full repository snapshot
-```
+For each checkout, git-handoff records HEAD, branch, last commit, remote names, file status, upstream divergence, unpushed commits on other branches, stashes, and build artifact sizes. Ahead and behind counts reflect the last fetch. It also reports directories without a Git repository and flags build artifacts totaling at least 1 GiB.
 
-Text reports have three sections. **Changes** lists differences from the previous snapshot. **Needs attention** lists current findings, including ones that persist across runs. **Summary** gives one line per item. Both JSON modes save a snapshot by default. Add `--no-save` to keep the current baseline.
+A repository and its linked worktrees share one baseline, including worktrees outside your project roots.
 
 ## Reading the JSON report
 
-With `--report-json`, each top-level key names a layer. The `projects` object contains the following fields.
+With `--report-json`, each top-level key names a layer. The `projects` object contains these fields.
 
 | Field | Meaning |
 | --- | --- |
-| `scope` | The selected repository or set of project roots. A repository and its linked worktrees share a baseline, including worktrees outside the project roots. |
+| `scope` | The selected repository or set of project roots. |
 | `baseline` | `first` for a new scope, `compared` after a comparison, `schema_changed` if the previous snapshot used a different schema, or `unavailable` if collection failed for the layer. |
 | `collected_at`, `previous_at` | Collection times with UTC offsets. `previous_at` is `null` on the first run. |
-| `changes` | Added and removed items, changed fields with their previous and current values, and checks that failed or recovered. This is `null` when there was no comparison. |
+| `changes` | Added and removed items, changed fields with their previous and current values, and checks that failed or recovered. `null` when there was no comparison. |
 | `attention`, `errors` | Current findings and collection failures, keyed by path. If the whole layer fails, `errors.projects` gives the reason. |
-| `worktrees` | Branch, HEAD, and working tree status, keyed by absolute checkout path. The report includes dirty worktrees, repositories with linked worktrees, and every checkout of an explicitly selected repository. |
+| `worktrees` | Branch, HEAD, and working tree status, keyed by absolute checkout path. Includes dirty worktrees, repositories with linked worktrees, and every checkout of an explicitly selected repository. |
 
-Field paths are arrays. In `["tracked_paths", "src/main.py", "xy"]`, the filename is a single element. Git's two-character `xy` code describes the index first and the working tree second. For example, `.M` means an unstaged modification and `M.` means a staged modification. Renames and copies also record the original path in `from`.
+The first report has `"baseline": "first"` and `"changes": null`. On later runs, `attention` still lists files with uncommitted changes even when `changes` is empty.
 
-Each worktree in the report shows up to ten changed tracked paths and ten untracked paths. When the tracked list is truncated, `tracked_total` gives the full count. The untracked count includes individual files even when the preview lists their parent directory. Use `--json` for the full snapshot, including every changed tracked path.
+Field paths are arrays. In `["tracked_paths", "src/main.py", "xy"]`, the filename is a single element. Git's two-character `xy` code describes the index first and the working tree second: `.M` is an unstaged modification and `M.` a staged one. Renames and copies also record the original path in `from`.
 
-## What Checkup inspects
+Each worktree shows up to ten changed tracked paths and ten untracked paths. When the tracked list is truncated, `tracked_total` gives the full count. Use `--json` for the full snapshot.
 
-**Projects.** For each checkout, Checkup records HEAD, branch, last commit, remote names, file status, upstream divergence, unpushed commits on other branches, stashes, and build artifact sizes. Ahead and behind counts reflect the last fetch. It also reports directories without a Git repository and flags build artifacts totaling at least 1 GiB.
+git-handoff records Git status, not file contents. If you revert `a.py` and edit `b.py`, both paths appear in the report even though the file count stays the same. Further edits to a file whose status doesn't change produce no new entry.
 
-**Machine.** The system checks target Fedora and GNOME. They cover the OS and kernel, session type, SELinux, Secure Boot, the NVIDIA driver, filesystem usage, failed systemd units, and enabled GNOME extensions. Package checks cover enabled DNF repositories, installed RPMs missing from those repositories, cached update counts, Flatpak apps, and the availability of the snap command. Home directory checks report large hidden directories and inspect links in `~/.local/bin`.
+## Extra: machine layer (Fedora + GNOME)
 
-Network checks group non-loopback listeners by protocol, port, and address class. They count ephemeral TCP listeners and omit ephemeral UDP sockets. Firewall checks report active zones and show which interfaces and NetworkManager profiles inherit the default zone. Checkup flags a default zone that accepts all traffic or opens at least 1,000 ports through explicit port rules.
+`git handoff machine` applies the same snapshot-and-compare approach to the local system. These checks target Fedora with GNOME.
 
-**Planned agent checks.** The planned `agents` layer would report Codex, Claude Code, and Paseo versions, registered MCP servers, usage, and reset times.
+- **System:** OS and kernel, session type, SELinux, Secure Boot, the NVIDIA driver, filesystem usage, failed systemd units, and enabled GNOME extensions.
+- **Packages:** enabled DNF repositories, installed RPMs missing from those repositories, cached update counts, Flatpak apps, and whether the `snap` command is available.
+- **Home directory:** large hidden directories and links in `~/.local/bin`.
+- **Network:** non-loopback listeners grouped by protocol, port and address class; ephemeral TCP listeners are counted and ephemeral UDP sockets omitted. Firewall checks report active zones and which interfaces and NetworkManager profiles inherit the default zone, and flag a default zone that accepts all traffic or opens at least 1,000 ports through explicit rules.
+
+A planned `agents` layer would report Codex, Claude Code and Paseo versions, registered MCP servers, usage, and reset times.
 
 ## Configuration and storage
 
-The optional config file lives at `${XDG_CONFIG_HOME:-~/.config}/checkup/config.json`. Use `--config FILE` to read another file.
+The optional config file lives at `${XDG_CONFIG_HOME:-~/.config}/git-handoff/config.json`. Use `--config FILE` to read another file.
 
 ```json
 {
@@ -114,23 +166,25 @@ The optional config file lives at `${XDG_CONFIG_HOME:-~/.config}/checkup/config.
 }
 ```
 
-Project roots default to `~/Projects` on a new installation. If the original default directory `~/프로젝트` exists, Checkup continues to use it. Explicit roots in the config or on the command line take precedence. Machine policies apply only when configured. The snapshot includes the policy in effect when the check ran.
+Project roots default to `~/Projects`. If `~/프로젝트` exists, it is used instead. Roots in the config or on the command line take precedence. Machine policies apply only when configured, and each snapshot records the policy in effect.
 
-Snapshots live under `${XDG_STATE_HOME:-~/.local/state}/checkup/`. Override this with `--store DIR`. Each layer writes its latest snapshot to `<layer>.json` and a uniquely named copy to `history/<layer>/`. A lock serializes comparisons and saves, including runs started in the same second.
+Snapshots live under `${XDG_STATE_HOME:-~/.local/state}/git-handoff/`. Override this with `--store DIR`. Each layer writes its latest snapshot to `<layer>.json` and a uniquely named copy to `history/<layer>/`. A lock serializes comparisons and saves, including runs started in the same second.
 
-Snapshots and reports can include hostnames, absolute paths, untracked filenames, and network profile names. Keep your snapshot store outside a repository you plan to publish.
+The `projects` layer keeps a baseline per host and scope under `scopes/projects/`. Root paths are resolved and sorted, so reordering `--root` arguments reuses the same baseline.
 
-The `projects` layer keeps a baseline per host and scope under `scopes/projects/`. Root paths are resolved and sorted, so reordering `--root` arguments reuses the same baseline. Switching scopes preserves each scope's history. After upgrading from snapshots that lack scope information, the first save establishes a baseline for that scope.
+This project was previously named Checkup. If you already have data under `checkup/` in those directories and nothing under `git-handoff/` yet, it keeps using the old location.
+
+Snapshots and reports can include hostnames, absolute paths, untracked filenames and network profile names. Keep your snapshot store outside any repository you plan to publish.
 
 ## Collection behavior
 
-Checkup uses the Python 3 standard library and local command-line tools. It inspects repositories and system settings without applying fixes or invoking sudo.
+git-handoff uses the Python standard library and local command-line tools.
 
-- Git runs with `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, and `core.fsmonitor=false`. Checkup strips inherited `GIT_*` environment variables, skips split indexes because reading them updates the shared index timestamp, and records only remote names because URLs can contain credentials. A repository's clean filter, such as Git LFS, can still run during `git status`.
-- System checks query tools such as `df`, `ss`, `systemctl`, `firewall-cmd`, `nmcli`, and `dnf5` under the C locale. DNF runs with `-C` to use its existing cache and writes its query log to a temporary state directory. Checkup rounds size readings and reports disk usage in five-percentage-point increments to keep small fluctuations out of the diff.
-- A failed item or group produces an error while the remaining checks continue. If an entire layer fails, Checkup exits with status 1 and keeps that layer's previous baseline. Changes in collection status appear as a single failure or recovery. A change in snapshot schema starts a new baseline on the next save.
+- Git runs with `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1` and `core.fsmonitor=false`. Inherited `GIT_*` environment variables are stripped. Split indexes are skipped because reading them updates the shared index timestamp. Only remote names are recorded, because URLs can contain credentials. A repository's clean filter, such as Git LFS, can still run during `git status`.
+- System checks query tools such as `df`, `ss`, `systemctl`, `firewall-cmd`, `nmcli` and `dnf5` under the C locale. DNF runs with `-C` to use its existing cache and writes its query log to a temporary state directory. Size readings are rounded, and disk usage is reported in five-percentage-point steps, to keep small fluctuations out of the diff.
+- A failed item or group produces an error while the remaining checks continue. If an entire layer fails, the command exits with status 1 and keeps that layer's previous baseline. A change in snapshot schema starts a new baseline on the next save.
 
-Each layer defines `NAME`, `collect(config)`, `attention(item)`, and `summary(item)` and is registered in [the CLI entry point](checkup/__main__.py). Collection stores observations. Checkup evaluates findings when it builds the report, so changing a warning rule does not require rewriting history.
+Each layer defines `NAME`, `collect(config)`, `attention(item)` and `summary(item)` and is registered in [the CLI entry point](git_handoff/__main__.py). Snapshots store observations only. Findings are evaluated when the report is built, so changing a warning rule does not require rewriting history.
 
 ## Tests
 
@@ -138,4 +192,4 @@ Each layer defines `NAME`, `collect(config)`, `attention(item)`, and `summary(it
 python3 -m unittest discover -s tests
 ```
 
-The project tests use temporary Git repositories to exercise file status, linked worktrees, scoped baselines, and read-only collection. The machine tests use sample command output and simulated failures to check parsing, policy rules, and error handling.
+The project tests use temporary Git repositories to exercise file status, linked worktrees, scoped baselines and read-only collection. The machine tests use sample command output and simulated failures to check parsing, policy rules and error handling.
