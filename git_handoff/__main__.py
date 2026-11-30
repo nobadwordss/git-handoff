@@ -31,7 +31,7 @@ def enclosing_checkout(start: Path) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="git handoff", description="Show what changed across Git worktrees and the local system since the last snapshot.")
     p.add_argument("layers", nargs="*", metavar="LAYER",
-                   help=f"layers to inspect: {', '.join(LAYERS)} (default: the current checkout inside a Git repository, otherwise all)")
+                   help=f"layers to inspect: {', '.join(LAYERS)} (default: the current checkout inside a Git repository, otherwise all; machine only on Linux)")
     p.add_argument("--no-save", action="store_true", help="compare with the last snapshot without saving a new one")
     output = p.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="print the full snapshot for each layer as JSON")
@@ -51,7 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     unknown = [n for n in args.layers if n not in LAYERS]
     if unknown:
         p.error(f"unrecognized layer: {', '.join(unknown)} (choose from {', '.join(LAYERS)})")
-    layers = args.layers or ([projects.NAME] if args.project is not None else list(LAYERS))
+    # The machine layer targets Fedora; elsewhere it runs only when asked for by name.
+    default_layers = [n for n in LAYERS if n != machine.NAME or sys.platform.startswith("linux")]
+    layers = args.layers or ([projects.NAME] if args.project is not None else default_layers)
     if args.project is not None and projects.NAME not in layers:
         p.error("--project requires the projects layer")
 

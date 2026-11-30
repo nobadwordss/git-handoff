@@ -43,11 +43,25 @@ $ git handoff
 pipx install git+https://github.com/nobadwordss/git-handoff
 ```
 
-Linux, Python 3.10 이상, `git worktree list --porcelain -z`를 지원하는 Git이 필요합니다.
+Python 3.10 이상과 `git worktree list --porcelain -z`를 지원하는 Git이 필요합니다.
+
+| | Linux | macOS |
+| --- | --- | --- |
+| 워크트리 변경 사항과 겹침 경고 (`projects`) | 지원 | 지원 |
+| 시스템 점검 (`machine`) | Fedora + GNOME | 미지원 |
+
+워크트리 기능은 CI에서 Ubuntu와 macOS로 테스트하며, Apple Silicon Mac(macOS 26.5, Git 2.56)에서도 직접 확인했습니다.
+
+**macOS:** 기본으로 깔린 `python3`가 3.9일 수 있는데, 이 버전은 너무 오래돼서 쓸 수 없습니다. Homebrew로 pipx를 설치하면 최신 Python이 함께 깔리니, 그다음 위 명령을 실행하세요.
+
+```sh
+brew install pipx
+pipx ensurepath
+```
 
 명령어 이름이 `git-handoff`라서 Git이 하위 명령으로 인식합니다. `git handoff`로 실행하세요. 도움말은 `git handoff -h`입니다. `git handoff --help`는 Git이 매뉴얼 페이지를 찾으려고 해서 동작하지 않습니다.
 
-설치 없이 클론해서 쓰려면 클론한 폴더를 `PATH`에 넣으세요.
+설치 없이 클론해서 쓰려면 클론한 폴더를 `PATH`에 넣으세요. 실행 스크립트는 `/usr/bin/python3`를 쓰며, 다른 Python 3.10 이상을 쓰려면 `GIT_HANDOFF_PYTHON`을 지정하세요.
 
 ```sh
 git clone https://github.com/nobadwordss/git-handoff.git
@@ -98,7 +112,7 @@ git handoff --project ~/src/api      # 특정 레포와 그 워크트리들
 git handoff projects --root ~/Projects --root ~/src   # 이 폴더들 아래의 모든 프로젝트
 ```
 
-Git 레포 안에서 `git handoff`를 실행하면 그 레포와 연결된 워크트리를 검사합니다. 레포 밖에서 실행하면 모든 레이어를 검사합니다. 프로젝트 폴더 아래의 모든 프로젝트와 [머신 레이어](#부가-기능-머신-레이어-fedora--gnome)까지입니다.
+Git 레포 안에서 `git handoff`를 실행하면 그 레포와 연결된 워크트리를 검사합니다. 레포 밖에서 실행하면 프로젝트 폴더 아래의 모든 프로젝트를 검사하고, Linux에서는 [머신 레이어](#부가-기능-머신-레이어-fedora--gnome)도 검사합니다.
 
 텍스트 보고서는 세 부분으로 나뉩니다. **Changes**는 지난 스냅샷과 달라진 점, **Needs attention**은 지금 주의할 점(이전부터 계속된 것 포함), **Summary**는 항목별 한 줄 요약입니다. JSON 모드는 둘 다 기본적으로 스냅샷을 저장합니다. 기준점을 유지하려면 `--no-save`를 붙이세요.
 
@@ -140,7 +154,7 @@ JSON 보고서의 필드 설명은 [영어 README](./README.md#reading-the-json-
 
 ## 부가 기능: 머신 레이어 (Fedora + GNOME)
 
-`git handoff machine`은 같은 스냅샷 비교 방식을 로컬 시스템에 적용합니다. Fedora와 GNOME 환경을 대상으로 합니다.
+`git handoff machine`은 같은 스냅샷 비교 방식을 로컬 시스템에 적용합니다. Fedora와 GNOME 환경을 대상으로 합니다. 다른 시스템에서는 이름을 직접 지정할 때만 실행되며, 대부분의 점검이 오류로 나옵니다.
 
 - **시스템:** OS와 커널, 세션 종류, SELinux, Secure Boot, NVIDIA 드라이버, 파일 시스템 사용량, 실패한 systemd 유닛, 켜져 있는 GNOME 확장
 - **패키지:** 활성화된 DNF 저장소, 저장소에 없는 설치된 RPM, 캐시된 업데이트 수, Flatpak 앱, `snap` 명령 사용 가능 여부

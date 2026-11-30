@@ -1,0 +1,37 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.10", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Run tests
+        env:
+          # The repository launcher defaults to /usr/bin/python3; test the matrix Python instead.
+          GIT_HANDOFF_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: python -m unittest discover -s tests -v
+
+      - name: Install and run as a Git subcommand
+        run: |
+          python -m pip install .
+          git handoff -h
+          git handoff --report-json --no-save --store "$RUNNER_TEMP/snapshots"

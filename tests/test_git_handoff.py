@@ -11,6 +11,10 @@ from unittest import mock
 from git_handoff import core, projects
 from git_handoff.__main__ import main
 
+# git-handoff reports resolved paths. On macOS the temp directory (/var/folders/...) is a symlink
+# into /private, so create every temporary directory under the resolved path.
+tempfile.tempdir = os.path.realpath(tempfile.gettempdir())
+
 
 def git(repo, *args):
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
@@ -94,7 +98,9 @@ class ProjectsTests(unittest.TestCase):
         return projects.collect({"roots": [str(self.root)]})
 
     def test_default_root_for_new_and_existing_installations(self):
-        home = Path(self.tmp.name)
+        # A separate home keeps "Projects" apart from self.root ("projects") on case-insensitive filesystems.
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
         with mock.patch.object(Path, "home", return_value=home):
             self.assertEqual(projects._selection({})["roots"], [str(home / "Projects")])
             (home / "Projects").mkdir()
@@ -271,6 +277,17 @@ class CliTests(unittest.TestCase):
             self.assertEqual(snap["layer"], "projects")
             self.assertIn(str(root / "one"), snap["items"])
 
+    def test_machine_layer_runs_by_default_only_on_linux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            root.mkdir()
+            args = ["--root", str(root), "--report-json", "--no-save", "--config", str(Path(tmp) / "none.json"),
+                    "--store", str(Path(tmp) / "store")]
+            out = io.StringIO()
+            with mock.patch("sys.platform", "darwin"), contextlib.redirect_stdout(out):
+                self.assertEqual(main(args), 0)
+            self.assertEqual(list(json.loads(out.getvalue())), ["projects"])
+
 
 class ProjectReportTests(unittest.TestCase):
     def setUp(self):
@@ -410,7 +427,13 @@ class ProjectReportTests(unittest.TestCase):
     def test_staged_and_unstaged_edits_count_one_file_and_preserve_odd_paths(self):
         name = os.fsdecode(b"odd\r\n\xff.name")
         path = self.repo / name
-        path.write_text("staged")
+        try:
+            path.write_text("staged")
+        except OSError:
+            # macOS (APFS) rejects names that are not valid UTF-8; keep the CR/LF case.
+            name = "odd\r\n.name"
+            path = self.repo / name
+            path.write_text("staged")
         git(self.repo, "add", name)
         path.write_text("unstaged")
         report = self.report("--project", ".")

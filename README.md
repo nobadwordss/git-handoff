@@ -43,11 +43,25 @@ $ git handoff
 pipx install git+https://github.com/nobadwordss/git-handoff
 ```
 
-Requires Linux, Python 3.10 or later, and Git with `git worktree list --porcelain -z`.
+Requires Python 3.10 or later and Git with `git worktree list --porcelain -z`.
+
+| | Linux | macOS |
+| --- | --- | --- |
+| Worktree changes and overlap warnings (`projects`) | Supported | Supported |
+| System checks (`machine`) | Fedora with GNOME | Not supported |
+
+The worktree features are tested on Ubuntu and macOS in CI, and have been checked by hand on an Apple Silicon Mac (macOS 26.5, Git 2.56).
+
+**macOS:** the built-in `python3` can be 3.9, which is too old. Install pipx with Homebrew, which brings a current Python, then run the command above:
+
+```sh
+brew install pipx
+pipx ensurepath
+```
 
 Because the command is named `git-handoff`, Git picks it up as a subcommand. Run it as `git handoff`. Use `git handoff -h` for help; `git handoff --help` asks Git for a man page instead.
 
-To run from a clone without installing, put the clone on your `PATH`:
+To run from a clone without installing, put the clone on your `PATH`. The launcher uses `/usr/bin/python3`; set `GIT_HANDOFF_PYTHON` to use another Python 3.10 or later.
 
 ```sh
 git clone https://github.com/nobadwordss/git-handoff.git
@@ -98,7 +112,7 @@ git handoff --project ~/src/api      # A specific checkout and its linked worktr
 git handoff projects --root ~/Projects --root ~/src   # Every project under these directories
 ```
 
-Inside a Git checkout, `git handoff` inspects that checkout and its linked worktrees. Outside one, it inspects every layer: all projects under your project roots, plus the [machine layer](#extra-machine-layer-fedora--gnome).
+Inside a Git checkout, `git handoff` inspects that checkout and its linked worktrees. Outside one, it inspects all projects under your project roots, plus the [machine layer](#extra-machine-layer-fedora--gnome) on Linux.
 
 Text reports have three sections. **Changes** lists differences from the previous snapshot. **Needs attention** lists current findings, including ones that persist across runs. **Summary** gives one line per item. Both JSON modes save a snapshot by default. Add `--no-save` to keep the current baseline.
 
@@ -160,7 +174,7 @@ git-handoff records Git status, not file contents. If you revert `a.py` and edit
 
 ## Extra: machine layer (Fedora + GNOME)
 
-`git handoff machine` applies the same snapshot-and-compare approach to the local system. These checks target Fedora with GNOME.
+`git handoff machine` applies the same snapshot-and-compare approach to the local system. These checks target Fedora with GNOME. On other systems the machine layer runs only when you name it, and most checks will report errors.
 
 - **System:** OS and kernel, session type, SELinux, Secure Boot, the NVIDIA driver, filesystem usage, failed systemd units, and enabled GNOME extensions.
 - **Packages:** enabled DNF repositories, installed RPMs missing from those repositories, cached update counts, Flatpak apps, and whether the `snap` command is available.
