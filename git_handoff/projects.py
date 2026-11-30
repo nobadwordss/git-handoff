@@ -18,11 +18,12 @@ from pathlib import Path
 from .core import count_label, dir_bytes as _dir_bytes, mib as _mib
 
 NAME = "projects"
-SCHEMA = 3
+SCHEMA = 4  # 4: branch_paths (committed changes since the main checkout's HEAD)
 
 ARTIFACT_DIRS = ("target", "node_modules", ".venv", "venv", "dist", "build", ".gradle")
 ARTIFACT_DEPTH = 2
 PATHS_SHOWN = 10
+OVERLAPS_SHOWN = 5
 LARGE_ARTIFACT_MIB = 1024
 
 
@@ -157,7 +158,34 @@ def _worktrees(repo: Path) -> tuple[str, list[str]]:
     return group, members
 
 
-def collect_repo(repo: Path, family: tuple[str, list[str]] | None = None) -> dict:
+def _base_commit(group: str) -> str | None:
+    """HEAD of the repository's main checkout: the point other worktrees branch from."""
+    try:
+        return _git(Path(group), "rev-parse", "--verify", "--quiet", "HEAD^{commit}").strip() or None
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def _branch_paths(repo: Path, base: str | None) -> dict:
+    """Files changed in commits on this checkout since it diverged from base, with their blob IDs."""
+    if not base:
+        return {}
+    try:
+        fork = _git(repo, "merge-base", "HEAD", base).strip()
+    except subprocess.CalledProcessError:
+        return {}  # unrelated histories or no commits yet
+    raw = _git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", fork, "HEAD")
+    records = raw.split("\0")
+    paths = {}
+    for meta, path in zip(records[0::2], records[1::2]):
+        if not meta.startswith(":"):
+            continue
+        blob, status = meta.split()[3], meta.split()[4]
+        paths[path] = "deleted" if status == "D" else blob[:12]
+    return dict(sorted(paths.items()))
+
+
+def collect_repo(repo: Path, family: tuple[str, list[str]] | None = None, base: str | None = None) -> dict:
     if _uses_split_index(repo):
         return {"kind": "error", "error": "Skipped because reading a split index updates its modification time"}
     group, worktrees = family if family is not None else _worktrees(repo)
@@ -182,6 +210,7 @@ def collect_repo(repo: Path, family: tuple[str, list[str]] | None = None) -> dic
         "changes": {k: status[k] for k in ("staged", "modified", "deleted", "conflicted")} | {"untracked": untracked_files},
         "tracked_paths": status["tracked_paths"],
         "untracked_paths": shown[:PATHS_SHOWN],
+        "branch_paths": _branch_paths(repo, base) if status["head"] else {},
         "stashes": stashes,
         "worktree_group": group,
         "extra_worktrees": len(worktrees) - 1,
@@ -260,12 +289,15 @@ def collect_scoped(config: dict) -> tuple[dict, dict]:
                 # Without the registry we cannot determine the selected repository's scope.
                 raise
             items[path] = {"kind": "error", "error": f"{type(e).__name__}: {e}"[:300]}
+    bases = {}
     for path, family in families.items():
         repo = Path(path)
         try:
             if not (repo / ".git").exists():
                 raise FileNotFoundError(f"Registered worktree is unavailable: {path}")
-            items[path] = collect_repo(repo, family)
+            if family[0] not in bases:
+                bases[family[0]] = _base_commit(family[0])
+            items[path] = collect_repo(repo, family, bases[family[0]])
         except (subprocess.SubprocessError, OSError, ValueError) as e:
             items[path] = {"kind": "error", "error": f"{type(e).__name__}: {e}"[:300]}
     return selection, items
@@ -297,8 +329,80 @@ def report_worktrees(items: dict, *, selected: bool) -> dict:
     return result
 
 
+def _touches(item: dict) -> dict:
+    """Per relative path: whether it has uncommitted changes and its blob as committed on this branch."""
+    touched = {}
+    for path, change in item.get("tracked_paths", {}).items():
+        for p in (path, change.get("from")):
+            if p:
+                touched.setdefault(p, {"uncommitted": False, "blob": None})["uncommitted"] = True
+    for path, blob in item.get("branch_paths", {}).items():
+        touched.setdefault(path, {"uncommitted": False, "blob": None})["blob"] = blob
+    return touched
+
+
+def _conflicts(a: dict, b: dict) -> bool:
+    if a["blob"] is not None and a["blob"] == b["blob"]:
+        # Both branches carry the same committed version (shared commits). Only fresh edits on both sides clash.
+        return a["uncommitted"] and b["uncommitted"]
+    return True
+
+
+def _how(touch: dict) -> str:
+    parts = (["committed"] if touch["blob"] is not None else []) + (["uncommitted"] if touch["uncommitted"] else [])
+    return " + ".join(parts)
+
+
+def find_overlaps(items: dict) -> list[dict]:
+    """Files changed in more than one worktree of the same repository, in ways that can conflict on merge."""
+    groups = {}
+    for name, item in items.items():
+        if item.get("kind") == "git":
+            groups.setdefault(item["worktree_group"], {})[name] = _touches(item)
+    overlaps = []
+    for group in sorted(groups):
+        trees = groups[group]
+        for path in sorted({p for touched in trees.values() for p in touched}):
+            holders = {name: touched[path] for name, touched in trees.items() if path in touched}
+            partners = {}
+            names = sorted(holders)
+            for i, n in enumerate(names):
+                for m in names[i + 1:]:
+                    if _conflicts(holders[n], holders[m]):
+                        partners.setdefault(n, []).append(m)
+                        partners.setdefault(m, []).append(n)
+            if partners:
+                overlaps.append({"group": group, "path": path, "worktrees": {
+                    n: {"changes": _how(holders[n]), "conflicts_with": sorted(partners[n])} for n in sorted(partners)}})
+    return overlaps
+
+
+def cross_attention(items: dict) -> dict:
+    """Findings that need more than one item: overlapping changes across worktrees."""
+    found = {}
+    for overlap in find_overlaps(items):
+        trees = overlap["worktrees"]
+        for name, tree in trees.items():
+            others = [f"{items[o].get('branch') or 'detached HEAD'} ({trees[o]['changes']})" for o in tree["conflicts_with"]]
+            found.setdefault(name, []).append(f"{overlap['path']!r} also changed on " + ", ".join(others))
+    flags = {}
+    for name, entries in found.items():
+        shown = "; ".join(entries[:OVERLAPS_SHOWN])
+        if len(entries) > OVERLAPS_SHOWN:
+            shown += f" ({count_label(len(entries) - OVERLAPS_SHOWN, 'more file')})"
+        flags[name] = [f"Overlaps with other worktrees: {shown}"]
+    return flags
+
+
 def describe_change(row: dict) -> str | None:
     field = row["field"]
+    if len(field) == 2 and field[0] == "branch_paths":
+        path, before, after = field[1], row["before"], row["after"]
+        if before is None:
+            return f"{path!r} is now changed in commits on this branch"
+        if after is None:
+            return f"{path!r} no longer differs from the main checkout in this branch's commits"
+        return f"{path!r} has a different committed version on this branch"
     if len(field) != 3 or field[0] != "tracked_paths" or field[2] != "xy":
         return None
     path, before, after = field[1], row["before"], row["after"]

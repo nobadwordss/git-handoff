@@ -1,29 +1,38 @@
 # git-handoff
 
-**코딩 에이전트에게 지난 세션 이후 Git 워크트리에서 무엇이 바뀌었는지 보여줍니다.**
+**코딩 에이전트에게 지난 세션 이후 Git 워크트리에서 무엇이 바뀌었는지, 그리고 다른 워크트리도 함께 고치고 있는 파일이 무엇인지 보여줍니다.**
 
 [English](./README.md) | [한국어](./README.ko.md)
 
 여러 에이전트를 워크트리에 나눠 동시에 돌리면, 새 세션은 아무것도 모른 채 시작합니다. 다른 워크트리에 커밋 안 된 수정이 생겼는지, 브랜치가 움직였는지, 푸시 안 한 커밋이 있는지 알 수 없죠. `git handoff`는 레포와 모든 워크트리의 상태를 스냅샷으로 남기고, 지난번 실행 이후 무엇이 바뀌었는지 알려줍니다.
 
+두 워크트리가 같은 파일을 고치고 있으면 경고도 해줍니다. 아래 예시에서는 한 에이전트가 `fix/auth`에서 `auth.py`의 타임아웃을 바꿔 커밋했고, 다른 에이전트는 `feat/session`에서 같은 파일을 고치는 중입니다. 머지할 때 터질 충돌을 지금 미리 알 수 있습니다.
+
 ```console
 $ git handoff
-# projects — 2026-11-30T13:25:28+09:00 (2 items)
+# projects — 2026-11-30T13:37:12+09:00 (3 items)
 
 ## Changes since 2026-11-30T09:00:00+09:00
 - /tmp/demo/api-auth
+  - 'auth.py' is now changed in commits on this branch
+  - head: ba43a96 → 91db20d
+  - last_commit.subject: Set the session timeout → Shorten the session timeout
+- /tmp/demo/api-session
   - changes.modified: 0 → 1
   - 'auth.py' now has uncommitted changes (.M)
 
 ## Needs attention
 - /tmp/demo/api: No Git remotes configured
-- /tmp/demo/api-auth: 1 tracked file with uncommitted changes · No Git remotes configured
+- /tmp/demo/api-auth: Overlaps with other worktrees: 'auth.py' also changed on feat/session (uncommitted) · No Git remotes configured
+- /tmp/demo/api-session: Overlaps with other worktrees: 'auth.py' also changed on fix/auth (committed) · 1 tracked file with uncommitted changes · No Git remotes configured
 
 ## Summary
-- /tmp/demo/api: main @ ea3aa2c · last commit 2026-11-30 · clean
-- /tmp/demo/api-auth: fix/auth @ ea3aa2c · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
+- /tmp/demo/api: main @ ba43a96 · last commit 2026-11-30 · clean
+- /tmp/demo/api-auth: fix/auth @ 91db20d · last commit 2026-11-30 · clean
+- /tmp/demo/api-session: feat/session @ ba43a96 · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
 ```
 
+- **겹침 경고.** 여러 워크트리에서 함께 바뀐 파일을 알려줍니다. 브랜치에 커밋된 변경이든, 아직 커밋 안 된 수정이든 모두 봅니다.
 - **읽기 전용.** 레포를 절대 수정하지 않고, 아무것도 고치지 않으며, sudo도 요구하지 않습니다.
 - **의존성 없음.** Python 3.10 이상 표준 라이브러리와 Git만 있으면 됩니다.
 - **사람에겐 텍스트, 에이전트에겐 JSON.** `--report-json`은 변경 사항, 주의할 점, 워크트리별 상태를 객체 하나로 줍니다.
@@ -95,7 +104,7 @@ Git 레포 안에서 `git handoff`를 실행하면 그 레포와 연결된 워�
 
 ### 임시 레포로 체험해 보기
 
-워크트리 두 개가 있는 임시 레포와 별도 스냅샷 저장소를 만듭니다.
+워크트리 두 개가 있는 임시 레포와 별도 스냅샷 저장소를 만들고, 두 워크트리에서 같은 파일을 고칩니다.
 
 ```sh
 demo=$(mktemp -d)
@@ -105,19 +114,27 @@ git -C "$demo/api" add auth.py
 git -C "$demo/api" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qm "Set the session timeout"
 git -C "$demo/api" worktree add -qb fix/auth "$demo/api-auth"
+git -C "$demo/api" worktree add -qb feat/session "$demo/api-session"
 git handoff --project "$demo/api" --store "$demo/snapshots" > /dev/null
 
 printf 'SESSION_TIMEOUT = 600\n' > "$demo/api-auth/auth.py"
+git -C "$demo/api-auth" -c user.name=Demo -c user.email=demo@example.invalid \
+    -c commit.gpgSign=false commit -qam "Shorten the session timeout"
+printf 'SESSION_TIMEOUT = 1800\n' > "$demo/api-session/auth.py"
 git handoff --project "$demo/api" --store "$demo/snapshots" --no-save
 ```
 
-요약에 `main`은 `clean`, `fix/auth`는 `.M 'auth.py'`로 나오면 됩니다.
+두 워크트리 모두 `auth.py`가 겹친다고 나오면 됩니다.
 
 ## 무엇을 검사하나요
 
 레포마다 HEAD, 브랜치, 마지막 커밋, 원격 이름, 파일 상태, 업스트림과의 차이, 다른 브랜치의 푸시 안 한 커밋, stash, 빌드 결과물 크기를 기록합니다. 앞서거나 뒤처진 커밋 수는 마지막 fetch 기준입니다. Git 레포가 아닌 폴더도 알려주고, 빌드 결과물이 합쳐서 1GiB를 넘으면 표시합니다.
 
 레포와 연결된 워크트리들은 기준점 하나를 공유합니다. 프로젝트 폴더 밖에 있는 워크트리도 포함됩니다.
+
+### 워크트리 간 겹침
+
+워크트리마다 메인 체크아웃의 HEAD에서 갈라져 나온 뒤 커밋으로 바뀐 파일도 기록합니다. 같은 레포의 두 워크트리가 같은 파일을 바꾸고 있으면 겹침으로 알려줍니다. 커밋 안 된 수정이든, 메인 체크아웃에 아직 들어가지 않은 커밋이든 마찬가지입니다. 다른 워크트리의 브랜치에서 갈라져 나온 브랜치처럼 같은 커밋 버전을 공유하는 경우는, 양쪽 모두 커밋 안 된 수정이 있을 때만 겹침으로 봅니다. 브랜치가 메인 체크아웃에 머지되면 그 파일은 더 이상 세지 않습니다. 추적 안 되는 파일은 비교하지 않습니다.
 
 JSON 보고서의 필드 설명은 [영어 README](./README.md#reading-the-json-report)를 참고하세요.
 

@@ -204,12 +204,18 @@ def build_report(layer_mod, snapshot: dict, previous: dict | None) -> dict:
     else:
         baseline = "compared"
         changes = diff(previous["items"], items, structured=True)
+    attention = {name: flags for name, item in items.items() if (flags := layer_mod.attention(item))}
+    cross_attention = getattr(layer_mod, "cross_attention", None)
+    if cross_attention:
+        # Findings across items (such as overlapping worktree changes) come first: they are the most urgent.
+        for name, flags in cross_attention(items).items():
+            attention[name] = flags + attention.get(name, [])
     return {
         "collected_at": snapshot["collected_at"],
         "baseline": baseline,
         "previous_at": previous["collected_at"] if previous else None,
         "changes": changes,
-        "attention": {name: flags for name, item in items.items() if (flags := layer_mod.attention(item))},
+        "attention": attention,
         "errors": {name: item["error"] for name, item in items.items() if item.get("kind") == "error"},
     }
 

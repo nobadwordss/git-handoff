@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                     if mod is projects:
                         report["scope"] = scope
                         report["worktrees"] = projects.report_worktrees(items, selected="project" in scope)
+                        report["overlaps"] = projects.find_overlaps(items)
                     payload[name] = report
                 else:
                     sys.stdout.write(sep + core.render(mod, snapshot, previous))

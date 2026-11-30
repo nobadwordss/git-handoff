@@ -1,29 +1,38 @@
 # git-handoff
 
-**Show your coding agent what changed across Git worktrees since its last session.**
+**Show your coding agent what changed across Git worktrees since its last session, and which files another worktree is changing too.**
 
 [English](./README.md) | [한국어](./README.ko.md)
 
 When several agents work in parallel worktrees, each new session starts blind. It doesn't know that another worktree picked up uncommitted edits, that a branch moved, or that commits were never pushed. `git handoff` snapshots a repository and all of its worktrees, then reports what changed since the last run.
 
+It also warns when two worktrees change the same file. In the example below, one agent committed a new timeout to `auth.py` on `fix/auth` while another is editing the same file on `feat/session`. That merge conflict shows up now instead of at merge time.
+
 ```console
 $ git handoff
-# projects — 2026-11-30T13:25:28+09:00 (2 items)
+# projects — 2026-11-30T13:37:12+09:00 (3 items)
 
 ## Changes since 2026-11-30T09:00:00+09:00
 - /tmp/demo/api-auth
+  - 'auth.py' is now changed in commits on this branch
+  - head: ba43a96 → 91db20d
+  - last_commit.subject: Set the session timeout → Shorten the session timeout
+- /tmp/demo/api-session
   - changes.modified: 0 → 1
   - 'auth.py' now has uncommitted changes (.M)
 
 ## Needs attention
 - /tmp/demo/api: No Git remotes configured
-- /tmp/demo/api-auth: 1 tracked file with uncommitted changes · No Git remotes configured
+- /tmp/demo/api-auth: Overlaps with other worktrees: 'auth.py' also changed on feat/session (uncommitted) · No Git remotes configured
+- /tmp/demo/api-session: Overlaps with other worktrees: 'auth.py' also changed on fix/auth (committed) · 1 tracked file with uncommitted changes · No Git remotes configured
 
 ## Summary
-- /tmp/demo/api: main @ ea3aa2c · last commit 2026-11-30 · clean
-- /tmp/demo/api-auth: fix/auth @ ea3aa2c · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
+- /tmp/demo/api: main @ ba43a96 · last commit 2026-11-30 · clean
+- /tmp/demo/api-auth: fix/auth @ 91db20d · last commit 2026-11-30 · clean
+- /tmp/demo/api-session: feat/session @ ba43a96 · last commit 2026-11-30 · 1 changed file · .M 'auth.py'
 ```
 
+- **Overlap warnings.** Files changed in more than one worktree, whether committed on a branch or still uncommitted.
 - **Read-only.** It never modifies your repositories, runs no fixes and never asks for sudo.
 - **Zero dependencies.** Python 3.10+ standard library and Git.
 - **Text for you, JSON for agents.** `--report-json` gives changes, findings and per-worktree state in one object.
@@ -95,7 +104,7 @@ Text reports have three sections. **Changes** lists differences from the previou
 
 ### Try it on a throwaway repository
 
-This creates a temporary repository with two worktrees and a separate snapshot store.
+This creates a temporary repository with two worktrees and a separate snapshot store, then changes the same file in both.
 
 ```sh
 demo=$(mktemp -d)
@@ -105,19 +114,27 @@ git -C "$demo/api" add auth.py
 git -C "$demo/api" -c user.name=Demo -c user.email=demo@example.invalid \
     -c commit.gpgSign=false commit -qm "Set the session timeout"
 git -C "$demo/api" worktree add -qb fix/auth "$demo/api-auth"
+git -C "$demo/api" worktree add -qb feat/session "$demo/api-session"
 git handoff --project "$demo/api" --store "$demo/snapshots" > /dev/null
 
 printf 'SESSION_TIMEOUT = 600\n' > "$demo/api-auth/auth.py"
+git -C "$demo/api-auth" -c user.name=Demo -c user.email=demo@example.invalid \
+    -c commit.gpgSign=false commit -qam "Shorten the session timeout"
+printf 'SESSION_TIMEOUT = 1800\n' > "$demo/api-session/auth.py"
 git handoff --project "$demo/api" --store "$demo/snapshots" --no-save
 ```
 
-The summary should show `clean` on `main` and `.M 'auth.py'` on `fix/auth`.
+Both worktrees should report an overlap on `auth.py`.
 
 ## What it inspects
 
 For each checkout, git-handoff records HEAD, branch, last commit, remote names, file status, upstream divergence, unpushed commits on other branches, stashes, and build artifact sizes. Ahead and behind counts reflect the last fetch. It also reports directories without a Git repository and flags build artifacts totaling at least 1 GiB.
 
 A repository and its linked worktrees share one baseline, including worktrees outside your project roots.
+
+### Overlaps between worktrees
+
+For every worktree, git-handoff also records the files changed in commits since its branch diverged from the HEAD of the main checkout. A file is reported as an overlap when two worktrees of the same repository both change it, as uncommitted edits or as commits not yet in the main checkout. Branches that carry the same committed version of a file, such as a branch started from another worktree's branch, are not reported against each other unless both also have uncommitted edits. Once a branch is merged into the main checkout, its files no longer count. Untracked files are not compared.
 
 ## Reading the JSON report
 
@@ -130,6 +147,7 @@ With `--report-json`, each top-level key names a layer. The `projects` object co
 | `collected_at`, `previous_at` | Collection times with UTC offsets. `previous_at` is `null` on the first run. |
 | `changes` | Added and removed items, changed fields with their previous and current values, and checks that failed or recovered. `null` when there was no comparison. |
 | `attention`, `errors` | Current findings and collection failures, keyed by path. If the whole layer fails, `errors.projects` gives the reason. |
+| `overlaps` | Files changed in more than one worktree. Each entry gives the `path`, the repository `group`, and for every worktree involved its `changes` (`committed`, `uncommitted`, or both) and the worktrees it `conflicts_with`. |
 | `worktrees` | Branch, HEAD, and working tree status, keyed by absolute checkout path. Includes dirty worktrees, repositories with linked worktrees, and every checkout of an explicitly selected repository. |
 
 The first report has `"baseline": "first"` and `"changes": null`. On later runs, `attention` still lists files with uncommitted changes even when `changes` is empty.
