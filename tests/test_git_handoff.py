@@ -449,3 +449,79 @@ class ProjectReportTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverlapTests(unittest.TestCase):
+    """Files changed in more than one worktree of a repository, in ways that can conflict on merge."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.main = self.base / "api"
+        make_repo(self.main, ("auth.py", "readme.md"))
+
+    def worktree(self, name, branch, start="main"):
+        path = self.base / name
+        git(self.main, "worktree", "add", "-q", "-b", branch, str(path), start)
+        return path
+
+    def report(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["projects", "--project", str(self.main), "--report-json", "--no-save",
+                         "--store", str(self.base / "store"), "--config", str(self.base / "none.json")])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())["projects"]
+
+    def test_uncommitted_edit_and_commit_on_another_branch_overlap(self):
+        auth = self.worktree("api-auth", "fix/auth")
+        session = self.worktree("api-session", "feat/session")
+        (auth / "auth.py").write_text("committed\n")
+        git(auth, "commit", "-qam", "edit auth")
+        (session / "auth.py").write_text("uncommitted\n")
+        (session / "readme.md").write_text("only here\n")
+        report = self.report()
+        self.assertEqual(report["overlaps"], [{"group": str(self.main), "path": "auth.py", "worktrees": {
+            str(auth): {"changes": "committed", "conflicts_with": [str(session)]},
+            str(session): {"changes": "uncommitted", "conflicts_with": [str(auth)]},
+        }}])
+        self.assertEqual(report["attention"][str(session)][0],
+                         "Overlaps with other worktrees: 'auth.py' also changed on fix/auth (committed)")
+
+    def test_main_checkout_edit_overlaps_with_branch_commit(self):
+        auth = self.worktree("api-auth", "fix/auth")
+        (auth / "auth.py").write_text("committed\n")
+        git(auth, "commit", "-qam", "edit auth")
+        (self.main / "auth.py").write_text("uncommitted on main\n")
+        self.assertEqual([o["path"] for o in self.report()["overlaps"]], ["auth.py"])
+
+    def test_branches_sharing_the_same_commit_do_not_overlap(self):
+        auth = self.worktree("api-auth", "fix/auth")
+        (auth / "auth.py").write_text("committed\n")
+        git(auth, "commit", "-qam", "edit auth")
+        self.worktree("api-follow", "fix/auth-followup", "fix/auth")
+        self.assertEqual(self.report()["overlaps"], [])
+
+    def test_different_files_and_merged_branches_do_not_overlap(self):
+        auth = self.worktree("api-auth", "fix/auth")
+        session = self.worktree("api-session", "feat/session")
+        (auth / "auth.py").write_text("committed\n")
+        git(auth, "commit", "-qam", "edit auth")
+        (session / "readme.md").write_text("different file\n")
+        self.assertEqual(self.report()["overlaps"], [])
+        git(self.main, "merge", "-q", "--ff-only", "fix/auth")
+        (session / "auth.py").write_text("edit after the merge\n")
+        self.assertEqual(self.report()["overlaps"], [])  # fix/auth no longer differs from main
+
+    def test_new_commit_is_described_in_changes(self):
+        auth = self.worktree("api-auth", "fix/auth")
+        store = ["--store", str(self.base / "store"), "--config", str(self.base / "none.json")]
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["projects", "--project", str(self.main), *store])
+        (auth / "auth.py").write_text("committed\n")
+        git(auth, "commit", "-qam", "edit auth")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["projects", "--project", str(self.main), "--no-save", *store])
+        self.assertIn("'auth.py' is now changed in commits on this branch", out.getvalue())
